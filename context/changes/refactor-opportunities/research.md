@@ -472,13 +472,37 @@ Bramki i CI:
 
 ## Open Questions
 
-1. **[U]** Czy generyczny mechanizm dispatchu był kiedykolwiek dyskutowany w projekcie upstream (poza zasięgiem
-   archeologii commitów — być może w niearchiwizowanych dyskusjach)? Brak śladu ≠ brak rozważań.
-2. **[U]** Thread-safety `DocumentWriter` z `org.opentest4j.reporting` (dziedziczone z raportu bazowego) — istotne
-   dla oceny, czy K2 realnie chroni ścieżkę OTR.
+1. **[ROZSTRZYGNIĘTE 2026-07-04, sesja planowania]** Czy generyczny mechanizm dispatchu był kiedykolwiek dyskutowany
+   w projekcie upstream? **Werdykt: NO-TRACE-FOUND z jednym near-missem.** Żadne issue/PR/dyskusja nie proponuje
+   zastąpienia ręcznego forwardingu mechanizmem generycznym (refleksja, dynamic proxy, codegen). Near-miss:
+   w review PR #1789 (2019, safeguard wyjątków listenerów) kontrybutor zaproponował współdzielony
+   `TestExecutionListenerNotifier` (dispatch przez `Consumer<TestExecutionListener>`) obejmujący rejestr, adapter i
+   launcher — maintainerzy (sbrannen, marcphilipp) skierowali w stronę per-klasowych helperów („We're not going to
+   change the interface"); to bezpośredni przodek dzisiejszego zduplikowanego `notifyEach`. PR #4138 (100 plików,
+   `fileEntryPublished`) zmergowany z **zerem komentarzy review** — ceremonii nikt nigdy nie zważył. PR #5202 (2025)
+   inwestuje w wyczerpujące testowanie ręcznego forwardingu. Konfidencja: umiarkowanie-wysoka (indeks GitHub
+   niekompletny dla Discussions). *Wpływ na K1: dedup nie odwraca żadnej jawnej decyzji upstream; jedyny miękki
+   sygnał to zawężenie z 2019.*
+2. **[ROZSTRZYGNIĘTE 2026-07-04, sesja planowania]** Thread-safety `DocumentWriter` z `org.opentest4j.reporting`.
+   **Werdykt: THREAD-SAFE w implementacji (bez udokumentowanego kontraktu).** W wersji 0.2.6 (pin w
+   `gradle/libs.versions.toml:16`) `DefaultDocumentWriter.append(...)` jest `synchronized`
+   (`DefaultDocumentWriter.java:107` w repo ota4j-team/open-test-reporting, tag r0.2.6), a konstrukcja elementu
+   dzieje się wewnątrz locka — współbieżne callbacki nie mogą dziś skorumpować wyjścia OTR.
+   `OpenTestReportGeneratingListener` nie ma własnego lockowania i polega na tym zachowaniu. Zastrzeżenia:
+   (a) gwarancja jest niepisanym szczegółem implementacji API o statusie EXPERIMENTAL — przyszłe wydanie może ją
+   zdjąć bez złamania czegokolwiek zadeklarowanego; (b) `close()` nie jest synchronized, ale wyścig append/close
+   nie zachodzi w cyklu życia launchera. *Wpływ na K2: główna ścieżka, którą dispatcher miałby chronić, jest już
+   bezpieczna — osłabia uzasadnienie strukturalne.*
 3. **[U]** Zachowanie Develocity Predictive Test Selection przy masowym przenoszeniu/zmianie nazw testów
    (server-side, nieweryfikowalne z repo) — dotknęłoby ewentualnych ruchów w platform-tests.
-4. **[U]** Czy nie-thread-safe `VerboseTreePrintingListener`/`UniqueIdTrackingListener` generują realne zgłoszenia
-   błędów u użytkowników (wymaga przeszukania issue trackera upstream) — waży na priorytecie K2 vs punktowy bug-fix.
+4. **[ROZSTRZYGNIĘTE 2026-07-04, sesja planowania]** Czy nie-thread-safe listenery generują realne zgłoszenia?
+   **Werdykt: ISOLATED-REPORTS — klasa defektu potwierdzona, dokładny wyścig nieraportowany.** Precedens: issue
+   #1524 (2018) — niedeterministyczne NPE i znikające testy w drzewie konsoli pod równoległym wykonaniem —
+   naprawiony przez uczynienie `TreeNode` thread-safe (PR #1529), ale fix objął tylko `TreePrintingListener`;
+   `ArrayDeque` w `VerboseTreePrintingListener` pozostał nietknięty do dziś. Ból wokół `UniqueIdTrackingListener`
+   (graalvm/native-build-tools#84) był procesowy (kolizja plików między JVM, naprawiona osobno), nie wyścigiem
+   intra-JVM. Zero zgłoszeń dokładnego wyścigu — prawdopodobnie dlatego, że verbose tree rzadko łączy się z
+   równoległym Jupiterem. Konfidencja: średnio-wysoka. *Wpływ na K2: wzmacnia punktowy bug-fix (istnieje precedens
+   naprawy in-place #1524→#1529), osłabia dispatcher strukturalny (brak dowodu bólu ekosystemowego).*
 5. **[I→U]** Skala „inherentnej" części ceremonii K1 (testkit/printery/docs) vs części usuwalnej — dokładny podział
    będzie mierzalny dopiero na diffie pierwszego kroku deduplikacji.

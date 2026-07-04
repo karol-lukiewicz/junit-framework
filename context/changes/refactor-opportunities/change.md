@@ -1,7 +1,7 @@
 ---
 change_id: refactor-opportunities
 title: Turn reporter-analysis findings into ranked refactor opportunities
-status: preparing
+status: planned
 created: 2026-07-04
 updated: 2026-07-04
 archived_at: null
