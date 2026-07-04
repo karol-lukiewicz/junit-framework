@@ -9,6 +9,7 @@ tags: [ research, codebase, platform-launcher, platform-engine, platform-reporti
 status: complete
 last_updated: 2026-07-04
 last_updated_by: Karol Łukiewicz (z Claude Code)
+last_updated_note: "Follow-up: weryfikacja twierdzeń strukturalnych ast-grep — skorygowano predykat aborted Jupitera, zakres kolejności REVERSED, referencje assertEmpty(), liczności klas forwardujących i gałęzi addTestSource"
 ---
 
 # Research: Przepływ raportowania wyników testów w JUnit
@@ -45,7 +46,9 @@ Najważniejsze ustalenia:
   `OpenTestReportGeneratingListener` — nowszy, domyślnie rejestrowany przez ServiceLoader format — ma **cały klaster
   nieprzetestowanych gałęzi** (całe `executionSkipped`, konwersja statusu ABORTED, wszystkie catche IO/init).
 - **Blast radius zmiany szwu jest wysoki i dobrze zmierzalny**: dodanie jednego callbacku do interfejsu (precedens
-  `fileEntryPublished`, 1.13.3) pociąga zmiany w 4 kompozytach/delegatach, adapterze, testkicie (`ExecutionRecorder`/
+  `fileEntryPublished`, 1.13.3) pociąga zmiany w 4 klasach forwardujących (`CompositeEngineExecutionListener`,
+  `CompositeTestExecutionListener`, `DelegatingEngineExecutionListener`, `ExecutionListenerAdapter` — policzone
+  ast-grep), testkicie (`ExecutionRecorder`/
   `Event`/`EventConditions`), 3 printerach konsoli, 2 generatorach raportów, testach, docs i release notes. 31% commitów
   dotykających szwu zmienia też `junit-platform-testkit`.
 - **Formaty wyjściowe są behawioralnie zamrożone** niezależnie od statusu API: legacy XML przez walidację
@@ -66,8 +69,8 @@ Najważniejsze ustalenia:
    `:195-210` (rejestracja przez `ServiceLoaderRegistry.load(TestExecutionListener.class, …)`, filtrowana wzorcem
    `junit.platform.execution.listeners.deactivate`). Rejestracje SPI w repo:
     -
-    `junit-platform-reporting/src/main/resources/META-INF/services/org.junit.platform.launcher.TestExecutionListener` →
-    `OpenTestReportGeneratingListener`
+   `junit-platform-reporting/src/main/resources/META-INF/services/org.junit.platform.launcher.TestExecutionListener` →
+   `OpenTestReportGeneratingListener`
     - `junit-platform-launcher/src/main/resources/META-INF/services/org.junit.platform.launcher.TestExecutionListener` →
       `UniqueIdTrackingListener`
 2. Listenery trzymane są w `LauncherListenerRegistry` (`DefaultLauncher.java:45-47`); kompozyt tworzy generyczny
@@ -101,8 +104,8 @@ Najważniejsze ustalenia:
 8. `JupiterTestEngine` rozszerza `HierarchicalTestEngine`; `HierarchicalTestEngine.execute` —
    `junit-platform-engine/.../support/hierarchical/HierarchicalTestEngine.java:62-72` — tworzy executor service (
    same-thread domyślnie `:92-94`; równoległy w Jupiterze przy konfiguracji —
-   `junit-jupiter-engine/.../JupiterTestEngine.java:80-86`) i `ThrowableCollector.Factory` (
-   `OpenTest4JAwareThrowableCollector::new`, `:115-117`).
+   `junit-jupiter-engine/.../JupiterTestEngine.java:80-86`) i `ThrowableCollector.Factory` (domyślnie
+   `OpenTest4JAwareThrowableCollector::new`, `:115-117`; **Jupiter tę fabrykę nadpisuje** — patrz krok 11).
 9. `HierarchicalTestExecutor` zgłasza korzeniowy `NodeTestTask` —
    `junit-platform-engine/.../hierarchical/HierarchicalTestExecutor.java:51-61`. `NodeTestTaskContext` niesie listener
    launchera + `NodeExecutionAdvisor` z `NodeTreeWalker` (`:63-69`) — walker wylicza locki zasobów/tryby wykonania, *
@@ -118,8 +121,13 @@ Najważniejsze ustalenia:
     `listener().executionFinished(testDescriptor, result)` (`:224`). Mapowanie w
     `ThrowableCollector.toTestExecutionResult()` —
     `junit-platform-engine/.../hierarchical/ThrowableCollector.java:178-186`: brak throwable → `successful()`; throwable
-    pasujący do predykatu aborted → `aborted(t)`; inaczej `failed(t)`. Predykat Jupitera:
-    `TestAbortedException.class::isInstance` (`OpenTest4JAwareThrowableCollector.java:29`).
+    pasujący do predykatu aborted → `aborted(t)`; inaczej `failed(t)`. Predykat aborted — **korekta po weryfikacji
+    ast-grep**: `OpenTest4JAwareThrowableCollector.java:29` (`TestAbortedException.class::isInstance`) to tylko
+    **domyślna fabryka `HierarchicalTestEngine`**; Jupiter nadpisuje `createThrowableCollectorFactory`
+    (`JupiterTestEngine.java:99-100`) i faktycznie używa `OpenTest4JAndJUnit4AwareThrowableCollector`
+    (`JupiterThrowableCollectorFactory.java:34`), którego predykat to `TestAbortedException` **lub** — gdy klasa jest
+    ładowalna z classpathu — JUnit-owe 4 `org.junit.internal.AssumptionViolatedException`
+    (`OpenTest4JAndJUnit4AwareThrowableCollector.java:48-56`).
 
 **Faza C — z powrotem przez launcher do `TestExecutionListener`ów**
 
@@ -127,18 +135,23 @@ Najważniejsze ustalenia:
     `OutcomeDelayingEngineExecutionListener` (pass-through dla deskryptorów nie-silnikowych, `:66-76`) →
     `CompositeEngineExecutionListener.executionFinished` —
     `junit-platform-launcher/.../core/CompositeEngineExecutionListener.java:58-62` — notyfikuje listenery w **odwróconej
-    ** kolejności, łapiąc i logując wyjątki listenerów, chyba że są unrecoverable (`:78-90`).
+    ** kolejności **tylko dla `executionFinished`** (`IterationOrder.REVERSED`, `:59`); pozostałe zdarzenia
+    (dynamic/started/skipped/reporting/file) idą w kolejności oryginalnej (`:39-73` — zweryfikowane ast-grep). Wyjątki
+    listenerów łapane i logowane, chyba że są unrecoverable (`:78-90`).
 13. `ExecutionListenerAdapter.executionFinished` —
     `junit-platform-launcher/.../core/ExecutionListenerAdapter.java:56-58` — tłumaczy `TestDescriptor`→`TestIdentifier`
     przez `testPlan.getTestIdentifier(uniqueId)` (`:70-72`), przekazuje **ten sam** `TestExecutionResult`. Testy
     dynamiczne najpierw dodawane do `TestPlan` (`:39-43`, `testPlan.addInternal`); `reportingEntryPublished`/
-    `fileEntryPublished` adaptowane analogicznie (`:61-68`). `TestPlan` używa wewnętrznie `ConcurrentHashMap`
-    /zsynchronizowanych setów (`junit-platform-launcher/.../TestPlan.java:64-66`).
+    `fileEntryPublished` adaptowane analogicznie (`:61-68`). `TestPlan` używa wewnętrznie `synchronizedSet`
+    (`junit-platform-launcher/.../TestPlan.java:64,127`) i `ConcurrentHashMap(32)` (`:65-66`).
 14. `CompositeTestExecutionListener.executionFinished` —
     `junit-platform-launcher/.../core/CompositeTestExecutionListener.java:67-74` — najpierw
     `EagerTestExecutionListener.executionJustFinished` (np. flush przechwyconego stdout/stderr jako `ReportEntry` *
-    *zanim** inni zobaczą `executionFinished`), potem `executionFinished` wszystkich listenerów; zdarzenia finish w
-    odwróconej kolejności rejestracji, start w oryginalnej (`:58-64`). Wyjątki listenerów łapane, logowane i połykane,
+    *zanim** inni zobaczą `executionFinished`), potem `executionFinished` wszystkich listenerów.
+    `IterationOrder.REVERSED`
+    dotyczy wyłącznie `executionFinished` (eager `:68`, zwykłe `:71`) i `testPlanExecutionFinished` (`:85`);
+    `executionSkipped`, `reportingEntryPublished` i `fileEntryPublished` idą w kolejności **oryginalnej** (`:52`, `:92`,
+    `:99` — doprecyzowane ast-grep). Wyjątki listenerów łapane, logowane i połykane,
     chyba że unrecoverable (`:104-116`) — wadliwy listener jest „wyciszany".
 
 **Faza D — konsumenci terminalni**
@@ -172,7 +185,7 @@ Najważniejsze ustalenia:
     `ForkJoinPoolHierarchicalTestExecutorService.java:253-265`) serializują *wykonanie testów*, nie notyfikacje.
     Kontrakt jest jawny: tylko `testPlanExecutionStarted/Finished` jednowątkowo; „wszystkie inne metody mogą być wołane
     współbieżnie" (`TestExecutionListener.java:64-68`). Porządek per-węzeł strukturalny: `executionStarted` zawsze przed
-    `executionFinished` tego samego deskryptora (`NodeTestTask.java:158`, `:212-215` — start syntetyzowany w razie
+    `executionFinished` tego samego deskryptora (`NodeTestTask.java:158`, `:213-214` — start syntetyzowany w razie
     potrzeby „to comply with the contract"); finish kontenera po zakończeniu dzieci (`:178-183`).
 
 ### 1.2 Diagram sekwencji (Mermaid)
@@ -224,24 +237,24 @@ sequenceDiagram
 
 ### 1.3 Kluczowe klasy
 
-| Klasa                                                                     | Moduł                    | Rola                                                                                         |
-|---------------------------------------------------------------------------|--------------------------|----------------------------------------------------------------------------------------------|
-| `DefaultLauncher`                                                         | junit-platform-launcher  | Punkt wejścia; trzyma `LauncherListenerRegistry`                                             |
-| `EngineExecutionOrchestrator`                                             | junit-platform-launcher  | Hub: buduje łańcuchy listenerów, zdarzenia planu, wykonuje silniki, obsługuje awarie silnika |
-| `HierarchicalTestEngine` / `HierarchicalTestExecutor`                     | junit-platform-engine    | Rdzeń silnika; executor service + `ThrowableCollector.Factory`                               |
-| `NodeTestTask`                                                            | junit-platform-engine    | Wykonuje węzeł; emituje `executionStarted/Skipped/Finished`                                  |
-| `ThrowableCollector` / `OpenTest4JAwareThrowableCollector`                | junit-platform-engine    | Zbiera throwable; mapuje na `TestExecutionResult`                                            |
-| `OutcomeDelayingEngineExecutionListener`                                  | junit-platform-launcher  | Opóźnia wynik roota silnika (wyjątki silnika → failed result)                                |
-| `StackTracePruningEngineExecutionListener`                                | junit-platform-launcher  | Przycina wewnętrzne ramki stacktrace (domyślnie on)                                          |
-| `CompositeEngineExecutionListener`                                        | junit-platform-launcher  | Fan-out na poziomie zdarzeń silnika; wycisza wyjątki listenerów                              |
-| `ExecutionListenerAdapter`                                                | junit-platform-launcher  | Most `TestDescriptor`→`TestIdentifier`; rejestruje testy dynamiczne w `TestPlan`             |
-| `CompositeTestExecutionListener`                                          | junit-platform-launcher  | Fan-out do `TestExecutionListener`ów; eager listenery; wycisza wyjątki                       |
-| `StreamInterceptingTestExecutionListener`                                 | junit-platform-launcher  | Przechwytuje stdout/stderr → `ReportEntry` przed `executionFinished`                         |
-| `LauncherFactory` / `ServiceLoaderRegistry`                               | junit-platform-launcher  | Odkrywanie SPI listenerów/silników                                                           |
-| `SummaryGeneratingListener` / `MutableTestExecutionSummary`               | junit-platform-launcher  | Thread-safe liczniki + lista porażek                                                         |
-| `LegacyXmlReportGeneratingListener` / `XmlReportData` / `XmlReportWriter` | junit-platform-reporting | `TEST-*.xml` per root (styl JUnit 4)                                                         |
-| `OpenTestReportGeneratingListener`                                        | junit-platform-reporting | Streaming XML Open Test Reporting (+ `ReportEntry`/`FileEntry`)                              |
-| `ConsoleTestExecutor` + printery `output/`                                | junit-platform-console   | Rejestracja listenerów konsoli/XML/summary i druk wyników                                    |
+| Klasa                                                                                                              | Moduł                                          | Rola                                                                                         |
+|--------------------------------------------------------------------------------------------------------------------|------------------------------------------------|----------------------------------------------------------------------------------------------|
+| `DefaultLauncher`                                                                                                  | junit-platform-launcher                        | Punkt wejścia; trzyma `LauncherListenerRegistry`                                             |
+| `EngineExecutionOrchestrator`                                                                                      | junit-platform-launcher                        | Hub: buduje łańcuchy listenerów, zdarzenia planu, wykonuje silniki, obsługuje awarie silnika |
+| `HierarchicalTestEngine` / `HierarchicalTestExecutor`                                                              | junit-platform-engine                          | Rdzeń silnika; executor service + `ThrowableCollector.Factory`                               |
+| `NodeTestTask`                                                                                                     | junit-platform-engine                          | Wykonuje węzeł; emituje `executionStarted/Skipped/Finished`                                  |
+| `ThrowableCollector` / `OpenTest4JAwareThrowableCollector` (Jupiter: `OpenTest4JAndJUnit4AwareThrowableCollector`) | junit-platform-engine (+ junit-jupiter-engine) | Zbiera throwable; mapuje na `TestExecutionResult`                                            |
+| `OutcomeDelayingEngineExecutionListener`                                                                           | junit-platform-launcher                        | Opóźnia wynik roota silnika (wyjątki silnika → failed result)                                |
+| `StackTracePruningEngineExecutionListener`                                                                         | junit-platform-launcher                        | Przycina wewnętrzne ramki stacktrace (domyślnie on)                                          |
+| `CompositeEngineExecutionListener`                                                                                 | junit-platform-launcher                        | Fan-out na poziomie zdarzeń silnika; wycisza wyjątki listenerów                              |
+| `ExecutionListenerAdapter`                                                                                         | junit-platform-launcher                        | Most `TestDescriptor`→`TestIdentifier`; rejestruje testy dynamiczne w `TestPlan`             |
+| `CompositeTestExecutionListener`                                                                                   | junit-platform-launcher                        | Fan-out do `TestExecutionListener`ów; eager listenery; wycisza wyjątki                       |
+| `StreamInterceptingTestExecutionListener`                                                                          | junit-platform-launcher                        | Przechwytuje stdout/stderr → `ReportEntry` przed `executionFinished`                         |
+| `LauncherFactory` / `ServiceLoaderRegistry`                                                                        | junit-platform-launcher                        | Odkrywanie SPI listenerów/silników                                                           |
+| `SummaryGeneratingListener` / `MutableTestExecutionSummary`                                                        | junit-platform-launcher                        | Thread-safe liczniki + lista porażek                                                         |
+| `LegacyXmlReportGeneratingListener` / `XmlReportData` / `XmlReportWriter`                                          | junit-platform-reporting                       | `TEST-*.xml` per root (styl JUnit 4)                                                         |
+| `OpenTestReportGeneratingListener`                                                                                 | junit-platform-reporting                       | Streaming XML Open Test Reporting (+ `ReportEntry`/`FileEntry`)                              |
+| `ConsoleTestExecutor` + printery `output/`                                                                         | junit-platform-console                         | Rejestracja listenerów konsoli/XML/summary i druk wyników                                    |
 
 ---
 
@@ -256,7 +269,10 @@ unknown.
   `junit-platform-reporting` — ma nieprzetestowane: **całą metodę `executionSkipped`** (
   `OpenTestReportGeneratingListener.java:229-239`), **konwersję statusu ABORTED** (`convertStatus`, `:355`), wszystkie
   catche błędów init/IO (`:142-144`, `:157-159`, `:166-168`, `:221-222`), ścieżkę disabled/no-op (`:130`, `:172-174`),
-  gałąź tagów (`:252-255`) i wszystkie 8 gałęzi `addTestSource` (`:260-301`).
+  gałąź tagów (`:252-255`) i wszystkie 8 gałęzi `instanceof` w `addTestSource` (`:265-299` —
+  Composite/Class/Method/ClasspathResource/Package/File/Directory/Uri; policzono ast-grep, korekta zakresu linii z
+  `:260-301`). Zero scenariuszy skipped/aborted w `OpenTestReportGeneratingListenerTests` potwierdzone grepem
+  (0 trafień `skipped|aborted`), a `case ABORTED` w `convertStatus` potwierdzony na `:355`.
 - **[E]** Dla kontrastu ścieżka legacy XML jest wzorcowa: oba catche IO przetestowane (
   `platform-tests/.../LegacyXmlReportGeneratingListenerTests.java:367`, `:381`), znaki nielegalne w XML, CDATA split,
   null throwable — pokryte (`XmlReportWriterTests.java:149-304`).
@@ -268,8 +284,11 @@ unknown.
 - **[E]** `OutcomeDelayingEngineExecutionListener`, `OpenTest4JAwareThrowableCollector`, `TreePrintingListener`, `Style`
   nie mają żadnego dedykowanego testu jednostkowego — zachowanie asertowane wyłącznie tranzytywnie (np.
   `DefaultLauncherTests.java:337`, `HierarchicalTestExecutorTests.java:380-436`, golden files konsoli).
-- **[E]** `ThrowableCollector.assertEmpty()` (`ThrowableCollector.java:161-165`) — publiczne API z **zerem referencji w
-  testach** platform-tests.
+- **[E]** `ThrowableCollector.assertEmpty()` (`ThrowableCollector.java:161-165`) — publiczne API **bez testu
+  behawioralnego**. *Korekta po ast-grep:* wcześniejsze twierdzenie „zero referencji w testach" było nieścisłe —
+  istnieje dokładnie jedna referencja w platform-tests (`CloseablePathTests.java:127-129`, utilitarne użycie
+  `OpenTest4JAwareThrowableCollector` jako helpera testu, bez asercji na zachowaniu `assertEmpty`). W produkcji 10
+  call-site'ów (jupiter-engine, vintage-engine).
 - **[I]** Refaktoring może po cichu zgubić to pokrycie — nic nie wiąże tych klas z konkretnymi asercjami.
 
 ### 2.3 Asymetria najnowszego callbacku (`fileEntryPublished`)
@@ -277,14 +296,18 @@ unknown.
 - **[E]** Ścieżka „listener rzuca wyjątek" jest przetestowana dla wszystkich callbacków **oprócz** `fileEntryPublished`
   w obu kompozytach: `CompositeTestExecutionListener.java:98` i `CompositeEngineExecutionListener.java:72` (rzucający
   stub istnieje w teście `:173`, ale nigdy nie jest wywoływany).
-- **[I]** Wzorzec: nowe callbacki dziedziczą „ceremonię" (4 wrappery + adapter + testkit), ale nie dziedziczą
+- **[I]** Wzorzec: nowe callbacki dziedziczą „ceremonię" (4 klasy forwardujące + testkit — patrz §2.8), ale nie
+  dziedziczą
   automatycznie testów odporności — dług narasta z każdym nowym callbackiem.
 
 ### 2.4 Logika mutacji `TestPlan` tylko mockowana
 
-- **[E]** `TestPlan.removeInternal`/`removeSubtree` (`TestPlan.java:131-151`) — realna logika usuwania jest jedynie
-  `verify()`-owana jako wywołanie mocka (`MemoryCleanupListenerTests.java:134`), nigdy nie wykonana na prawdziwym
-  `TestPlan`. Współbieżny `addInternal` (rejestracja dynamiczna przy wykonaniu równoległym) nie ma testu thread-safety.
+- **[E]** `TestPlan.removeInternal`/`removeSubtree` (`TestPlan.java:131-151`; `removeSubtree` jest **prywatna** —
+  `:142`, wołana wyłącznie z `removeInternal` `:134` i rekurencyjnie `:147`; jedyni produkcyjni wywołujący
+  `removeInternal` to `InternalTestPlan.java:66` i `MemoryCleanupListener.java:66` — ast-grep) — realna logika usuwania
+  jest jedynie `verify()`-owana jako wywołanie mocka (`MemoryCleanupListenerTests.java:134`), nigdy nie wykonana na
+  prawdziwym `TestPlan`. Współbieżny `addInternal` (rejestracja dynamiczna przy wykonaniu równoległym) nie ma testu
+  thread-safety.
 - **[I]** Eksperymentalny tryb memory-cleanup (`795d3d444`) opiera się na niezweryfikowanej mutacji struktury
   współdzielonej między wątkami.
 
@@ -321,7 +344,10 @@ unknown.
 ### 2.8 Wysoka ceremonia ewolucji szwu
 
 - **[I]** (na bazie precedensu `fileEntryPublished`/1.13.3 i statystyk co-change) Recepta na nowy callback: default
-  method w interfejsie → 4 kompozyty/delegaty → `ExecutionListenerAdapter` → testkit (`ExecutionRecorder`/`Event`/
+  method w interfejsie → 4 klasy forwardujące (dokładnie, policzone ast-grep: `CompositeEngineExecutionListener`,
+  `CompositeTestExecutionListener`, `DelegatingEngineExecutionListener`, `ExecutionListenerAdapter`; subklasy
+  `DelegatingEngineExecutionListener` — `StackTracePruning…`, `OutcomeDelaying…`, `MemoryCleanupListener` — nadpisują
+  wybiórczo i dziedziczą forward) → testkit (`ExecutionRecorder`/`Event`/
   `EventType`/`EventConditions`) → 3 printery konsoli + 2 generatory raportów → `DefaultLauncherTests`/testy adaptera →
   docs adoc + release notes. **[E]** 31% z 89 commitów dotykających szwu zmienia też `junit-platform-testkit`; 56% —
   `platform-tests/`; 40% — `documentation/`.
@@ -342,7 +368,7 @@ Fakt strukturalny **[E]**: żaden z czterech modułów ścieżki nie ma własnyc
 |---------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------|----------------------------------------|--------------------------------------------------------------------------------------------------------------------|
 | `EngineExecutionListener`                                                 | mock w `HierarchicalTestExecutorTests.java:76`                                                                      | dobra (jako kontrakt)                  | domyślne no-op body (trywialne)                                                                                    |
 | `TestExecutionResult`                                                     | brak dedykowanego; pośrednio                                                                                        | częściowa                              | `toString()` `:125-133`; guard null-status `:102`                                                                  |
-| `ThrowableCollector`                                                      | `ThrowableCollectorTests.java` (3 testy) + pośrednio                                                                | częściowa/dobra łącznie                | `assertEmpty()` `:161-165` — 0 referencji                                                                          |
+| `ThrowableCollector`                                                      | `ThrowableCollectorTests.java` (3 testy) + pośrednio                                                                | częściowa/dobra łącznie                | `assertEmpty()` `:161-165` — brak testu behawioralnego (1 użycie utilitarne: `CloseablePathTests.java:129`)        |
 | `NodeTestTask`                                                            | `HierarchicalTestExecutorTests`, `SameThreadExecutionIntegrationTests.java:35`, `ParallelExecutionIntegrationTests` | dobra                                  | catche `nodeFinished`/`nodeSkipped` `:204-223`; `awaitFinished` `:283-285`                                         |
 | `EngineExecutionOrchestrator`                                             | `DefaultLauncherTests.java:218-339,634,993-1024`                                                                    | częściowa                              | `LinkageError`→checker `:264-266`; OOM `:262`; toggle pruningu `:193-201`                                          |
 | `ExecutionListenerAdapter`                                                | `ExecutionListenerAdapterTests.java:57-110` (6 callbacków)                                                          | dobra                                  | —                                                                                                                  |
@@ -444,13 +470,20 @@ eksperymentalny memory cleanup).
 - `junit-platform-launcher/src/main/java/org/junit/platform/launcher/core/DefaultLauncher.java:93-139` — punkt wejścia
   execute
 -
+
 `junit-platform-launcher/src/main/java/org/junit/platform/launcher/core/EngineExecutionOrchestrator.java:60-68,141-152,160-173,193-201,248-275` —
 orkiestracja i łańcuch listenerów
+
 -
+
 `junit-platform-engine/src/main/java/org/junit/platform/engine/support/hierarchical/NodeTestTask.java:106-141,157-189,195-226` —
 wykonanie węzła i emisja `executionFinished`
+
 - `junit-platform-engine/src/main/java/org/junit/platform/engine/support/hierarchical/ThrowableCollector.java:178-186` —
   powstanie `TestExecutionResult`
+- `junit-jupiter-engine/src/main/java/org/junit/jupiter/engine/JupiterTestEngine.java:99-100` +
+  `junit-jupiter-engine/src/main/java/org/junit/jupiter/engine/support/OpenTest4JAndJUnit4AwareThrowableCollector.java:48-56` —
+  faktyczny predykat aborted Jupitera (OTA + JUnit 4)
 - `junit-platform-launcher/src/main/java/org/junit/platform/launcher/core/ExecutionListenerAdapter.java:39-72` — most
   engine→launcher
 - `junit-platform-launcher/src/main/java/org/junit/platform/launcher/core/CompositeTestExecutionListener.java:58-124` —
@@ -460,9 +493,11 @@ wykonanie węzła i emisja `executionFinished`
 Konsumenci terminalni:
 
 -
+
 `junit-platform-reporting/src/main/java/org/junit/platform/reporting/legacy/xml/LegacyXmlReportGeneratingListener.java:104-124`
 -
 `junit-platform-reporting/src/main/java/org/junit/platform/reporting/open/xml/OpenTestReportGeneratingListener.java:128-170,217-246,304-355`
+
 - `junit-platform-console/src/main/java/org/junit/platform/console/command/ConsoleTestExecutor.java:187-243`
 - `junit-platform-launcher/src/main/java/org/junit/platform/launcher/listeners/SummaryGeneratingListener.java:114-151`
 
@@ -479,14 +514,19 @@ Kontrakty i wiring:
 ## Architecture Insights
 
 1. **Podwójny szew z adapterem pośrodku**: silniki znają tylko `EngineExecutionListener` + `TestDescriptor`; świat
-   zewnętrzny — `TestExecutionListener` + `TestIdentifier`. `ExecutionListenerAdapter` to jedyny punkt tłumaczenia;
-   `TestExecutionResult` przechodzi przez most **bez kopiowania**.
+   zewnętrzny — `TestExecutionListener` + `TestIdentifier`. `ExecutionListenerAdapter` to jedyny punkt tłumaczenia **w
+   trakcie wykonania** (`TestIdentifier.from` `:40` dla testów dynamicznych + lookup `getTestIdentifier` `:70-72`);
+   statyczny plan tłumaczy raz `TestPlan.from` (`TestPlan.java:94`) — poza tymi dwoma miejscami produkcyjny launcher
+   nie woła `TestIdentifier.from` (zweryfikowane ast-grep). `TestExecutionResult` przechodzi przez most **bez
+   kopiowania** (ten sam obiekt referencyjnie, `ExecutionListenerAdapter.java:56-58`).
 2. **Kompozyty wyciszają, nie propagują**: wyjątek listenera nigdy nie zatrzymuje przepływu zdarzeń (poza
-   `UnrecoverableExceptions` — OOM itd.). Odwrócona kolejność dla zdarzeń finish daje semantykę stosu (wrappery widzą
+   `UnrecoverableExceptions` — OOM itd.). Odwrócona kolejność obejmuje wyłącznie `executionFinished` i
+   `testPlanExecutionFinished` (nie `executionSkipped` ani publikacje wpisów) i daje semantykę stosu (wrappery widzą
    finish ostatnie).
 3. **Wynik = brak wyjątku + predykat**: nie ma jawnego „ustaw status"; status wynika z zawartości `ThrowableCollector` i
-   predykatu aborted (`TestAbortedException` dla Jupitera). To czyni mapowanie wyjątków na statusy centralnym,
-   pojedynczym punktem decyzji.
+   predykatu aborted (dla Jupitera: `TestAbortedException` **lub** — gdy JUnit 4 jest na classpathcie —
+   `AssumptionViolatedException`; `OpenTest4JAndJUnit4AwareThrowableCollector.java:48-56`). To czyni mapowanie wyjątków
+   na statusy centralnym, pojedynczym punktem decyzji.
 4. **Porządek zdarzeń jest strukturalny, nie synchronizowany**: gwarancje wynikają z kształtu drzewa zadań, nie z
    locków — dlatego listenery terminalne muszą same być thread-safe (i są, przez kolekcje współbieżne).
 5. **Ewolucja szwu tylko przez default methods**, wymuszona bramką binarnej kompatybilności; koszt = ręczna propagacja
@@ -523,3 +563,46 @@ Kontrakty i wiring:
    `NodeTestTask`) — nie prześledzona linia po linii; zasilają ten sam łańcuch `EngineExecutionListener`.
 6. **[U]** Realne liczby pokrycia (instrumentacja) — analiza była statycznym mapowaniem testów, bez uruchamiania;
    pokrycie pośrednie przez `jupiter-tests/` nie było śledzone.
+
+## Follow-up Research 2026-07-04: weryfikacja twierdzeń strukturalnych (ast-grep)
+
+Wszystkie twierdzenia strukturalne raportu (liczby call-site'ów, „tylko tutaj", „zawsze przez X", liczności metod i
+gałęzi, powtarzające się kształty wywołań) zweryfikowano wzorcami `ast-grep` 0.44.0; każdy wynik zerowy potwierdzono
+klasycznym grepem, żeby odróżnić realny brak wystąpień od złego wzorca. Korekty naniesiono w tekście powyżej
+(oznaczone „korekta/doprecyzowanie po ast-grep").
+
+### Werdykty
+
+| #      | Twierdzenie                                                                                                              | Werdykt                        | Dowód (file:line)                                                                                                                                                                                                                                                                                                                                                                                                                             |
+|--------|--------------------------------------------------------------------------------------------------------------------------|--------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| S1     | Wszystkie warianty `Launcher.execute` zbiegają do `DefaultLauncher.execute(LauncherExecutionRequest)`                    | ✅ potwierdzone                 | 3 metody interfejsu (`Launcher.java:111,132,162`); oba warianty varargs budują `LauncherExecutionRequestBuilder.request(...)` i wołają `execute(executionRequest)` (`DefaultLauncher.java:93-112`), stamtąd do prywatnego `execute` (`:115-139`); `DelegatingLauncher.java:53-71` forwarduje                                                                                                                                                  |
+| S2     | Dokładnie 2 rejestracje SPI `TestExecutionListener` w `src/main`                                                         | ✅ potwierdzone                 | `junit-platform-launcher/.../META-INF/services/...TestExecutionListener` → `UniqueIdTrackingListener`; `junit-platform-reporting/...` → `OpenTestReportGeneratingListener`; trzeci plik to fixture testowa (`platform-tests/src/test/resources/testservices/...`)                                                                                                                                                                             |
+| S3     | `ExecutionListenerAdapter` jedynym punktem tłumaczenia `TestDescriptor`→`TestIdentifier`                                 | 🔶 doprecyzowane               | Produkcyjne call-site'y `TestIdentifier.from`: tylko `ExecutionListenerAdapter.java:40` (runtime, testy dynamiczne) i `TestPlan.java:94` (jednorazowo przy budowie planu). Adapter jest jedyny **w trakcie wykonania**; plan statyczny tłumaczy `TestPlan.from`                                                                                                                                                                               |
+| S4     | Adapter przekazuje ten sam `TestExecutionResult` bez kopiowania                                                          | ✅ potwierdzone                 | `ExecutionListenerAdapter.java:56-58` — parametr `testExecutionResult` przekazany referencyjnie; 6 callbacków, wszystkie forwardują bez transformacji payloadu                                                                                                                                                                                                                                                                                |
+| S5     | Zdarzenia „finish" w odwróconej kolejności, „start" w oryginalnej (oba kompozyty)                                        | 🔶 doprecyzowane               | `IterationOrder.REVERSED` **tylko** dla: `executionFinished` w `CompositeEngineExecutionListener` (`:59`) oraz `executionFinished` (eager `:68`, zwykłe `:71`) i `testPlanExecutionFinished` (`:85`) w `CompositeTestExecutionListener`. `executionSkipped`, `reportingEntryPublished`, `fileEntryPublished`, `dynamicTestRegistered` — ORIGINAL (`CompositeEngineExecutionListener.java:39-73`, `CompositeTestExecutionListener.java:45-99`) |
+| S6     | Oba kompozyty wyciszają wyjątki przez `rethrowIfUnrecoverable`                                                           | ✅ potwierdzone                 | `CompositeTestExecutionListener.java:111`, `CompositeEngineExecutionListener.java:85`; ten sam kształt też w `NodeTestTask.java:205,220` i `EngineExecutionOrchestrator.java:262` (38 call-site'ów w repo ogółem)                                                                                                                                                                                                                             |
+| S7     | Eager listenery notyfikowane przed zwykłymi przy `executionFinished`                                                     | ✅ potwierdzone                 | `CompositeTestExecutionListener.java:68` (eager, REVERSED) przed `:71` (zwykłe, REVERSED); analogicznie start: `:59` przed `:62`                                                                                                                                                                                                                                                                                                              |
+| S8     | Predykat aborted Jupitera = `TestAbortedException.class::isInstance` w `OpenTest4JAwareThrowableCollector:29`            | ❌ obalone (skorygowane)        | `:29` to **domyślna** fabryka `HierarchicalTestEngine` (`:115-117`); Jupiter nadpisuje ją w `JupiterTestEngine.java:99-100` → `JupiterThrowableCollectorFactory.java:34` → `OpenTest4JAndJUnit4AwareThrowableCollector.java:48-56`: `TestAbortedException` LUB JUnit-owe 4 `AssumptionViolatedException` (gdy ładowalna)                                                                                                                      |
+| S9/S10 | `reportCompletion`: skipped→`executionSkipped`, inaczej `toTestExecutionResult`+`executionFinished`; syntetyzowany start | ✅ potwierdzone                 | `NodeTestTask.java:209` (skipped), `:217` (`toTestExecutionResult` → `node.nodeFinished`), `:224` (→ listener), `:213-214` (syntetyczny start z komentarzem kontraktowym; korekta z `:212-215`)                                                                                                                                                                                                                                               |
+| S11    | `TestPlan`: `ConcurrentHashMap` + zsynchronizowane sety                                                                  | ✅ potwierdzone                 | `TestPlan.java:64` (`synchronizedSet`), `:65-66` (`new ConcurrentHashMap<>(32)`), `:127` (`synchronizedSet`). Uwaga metodyczna: wzorzec `new ConcurrentHashMap<$$$>()` dał fałszywe zero (konstruktor ma argument `32`) — wykryte grepem                                                                                                                                                                                                      |
+| S12    | Kolekcje współbieżne w listenerach terminalnych                                                                          | ✅ potwierdzone                 | `XmlReportData.java:41-45` (5× CHM), `TreePrintingListener.java:36`, `OpenTestReportGeneratingListener.java:111-112` (`AtomicInteger`+CHM), `MutableTestExecutionSummary.java:48-63` (12× `AtomicLong` + `synchronizedList`)                                                                                                                                                                                                                  |
+| S13    | Konsola zawsze rejestruje `SummaryGeneratingListener`                                                                    | ✅ potwierdzone                 | `ConsoleTestExecutor.registerListeners` — bezwarunkowe `new SummaryGeneratingListener()` z komentarzem „always register summary generating listener"; details listener opcjonalny (switch z `Optional.empty()` dla SUMMARY/NONE)                                                                                                                                                                                                              |
+| S14    | `assertEmpty()` — zero referencji w testach platform-tests                                                               | ❌ obalone (skorygowane)        | ast-grep `$X.assertEmpty()`: 10 produkcyjnych call-site'ów (jupiter/vintage) + **1 w platform-tests**: `CloseablePathTests.java:129` (użycie utilitarne, nie test behawioralny). Twierdzenie osłabione do „brak testu behawioralnego"                                                                                                                                                                                                         |
+| S15    | `LinkageError` — 0 trafień w `DefaultLauncherTests`                                                                      | ✅ potwierdzone                 | `grep -c` = 0; jedyny plik testowy z `LinkageError` to `ClasspathAlignmentCheckerTests.java` (checker w izolacji — zgodnie z tezą raportu)                                                                                                                                                                                                                                                                                                    |
+| S16    | 132 pliki golden konsoli                                                                                                 | ✅ potwierdzone                 | `find ... -name '*.out.txt'` policzone do 132 plików                                                                                                                                                                                                                                                                                                                                                                                          |
+| S17    | Brak scenariuszy skipped/aborted w testach OTR                                                                           | ✅ potwierdzone                 | grep `kipped\|borted\|ABORTED` w `OpenTestReportGeneratingListenerTests.java` = 0 trafień                                                                                                                                                                                                                                                                                                                                                     |
+| S18    | Throw-path `fileEntryPublished` nietestowany; stub istnieje, nie jest wołany                                             | ✅ potwierdzone                 | ast-grep `$X.fileEntryPublished($$$)` w obu plikach testowych kompozytów: 0 wywołań; grep potwierdza — jedyne trafienie to **definicja** stubu (`CompositeEngineExecutionListenerTests.java:173`), brak call-site'u                                                                                                                                                                                                                           |
+| S19    | Brak dedykowanych klas testowych dla 7 klas                                                                              | ✅ potwierdzone                 | `find ... -name '<X>Tests.java'` = 0 dla: `OutcomeDelayingEngineExecutionListener`, `OpenTest4JAwareThrowableCollector`, `TreePrintingListener`, `Style`, `TestExecutionResult`, `ServiceLoaderRegistry`, `GitInfoCollector`                                                                                                                                                                                                                  |
+| S20    | `removeInternal`/`removeSubtree` w testach tylko mock-verify                                                             | ✅ potwierdzone + doprecyzowane | Call-site'y `removeInternal`: `InternalTestPlan.java:66`, `MemoryCleanupListener.java:66` (produkcja), `MemoryCleanupListenerTests.java:134` (`verify(testPlan)` — mock). `removeSubtree` jest prywatna (`TestPlan.java:142`), wołana tylko z `:134` i `:147` — ast-grep dał zero dla wzorca z receiverem (this-call), grep rozstrzygnął                                                                                                      |
+| S21    | `addTestSource` ma 8 gałęzi typów źródeł                                                                                 | ✅ potwierdzone (korekta linii) | 8× `instanceof`: `OpenTestReportGeneratingListener.java:266,269,274,282,287,290,295,298` (Composite/Class/Method/ClasspathResource/Package/File/Directory/Uri); zakres metody `:265-299`, nie `:260-301`. `case ABORTED` w `convertStatus` na `:355` — zgodnie z raportem                                                                                                                                                                     |
+| S22    | „4 kompozyty/delegaty" do aktualizacji przy nowym callbacku                                                              | 🔶 doprecyzowane               | Dokładnie 4 klasy forwardujące w `launcher/core`: `CompositeEngineExecutionListener:27`, `DelegatingEngineExecutionListener:22`, `CompositeTestExecutionListener:28`, `ExecutionListenerAdapter:28` (adapter **wliczony** w 4, nie osobno jak sugerowała recepta). Subklasy `Delegating…`: `StackTracePruning…:31`, `OutcomeDelaying…:28`, `MemoryCleanupListener:30` — nadpisują wybiórczo                                                   |
+| S23    | ~5 warstw wrapperów między `NodeTestTask` a listenerem użytkownika                                                       | ✅ potwierdzone                 | Łańcuch: `StackTracePruning` → `OutcomeDelaying` → `CompositeEngineExecutionListener` → `ExecutionListenerAdapter` → `CompositeTestExecutionListener` = 5 (+ opcjonalny `MemoryCleanupListener`)                                                                                                                                                                                                                                              |
+| S24    | `ExecutionListenerAdapter` ma 6 callbacków, wszystkie testowane                                                          | ✅ potwierdzone                 | 6 `@Override` w `ExecutionListenerAdapter.java:39-69` (dynamicTestRegistered, executionStarted, executionSkipped, executionFinished, reportingEntryPublished, fileEntryPublished); `ExecutionListenerAdapterTests.java:57-110` pokrywa wszystkie 6                                                                                                                                                                                            |
+
+### Wnioski metodyczne
+
+- **2 twierdzenia obalone** (S8 — predykat Jupitera; S14 — „zero referencji" `assertEmpty`), **4 doprecyzowane**
+  (S3, S5, S20, S22), **reszta potwierdzona**. Wszystkie korekty naniesione w tekście głównym.
+- Dwa fałszywe zera ast-grep wykryte grepem: `new ConcurrentHashMap<$$$>()` nie łapie konstruktora z argumentem
+  (`new ConcurrentHashMap<>(32)`), a wzorzec z receiverem `$X.removeSubtree($$$)` nie łapie wywołań bez receivera
+  (this-call). Lekcja: każde zero z ast-grep wymaga kontroli klasycznym grepem.
