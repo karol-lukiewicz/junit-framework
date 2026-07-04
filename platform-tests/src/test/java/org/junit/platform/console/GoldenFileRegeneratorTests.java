@@ -28,7 +28,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 /**
  * Unit tests for the match-preserving merge in {@link GoldenFileRegenerator}.
  *
- * @since 6.1
+ * @since 6.2
  */
 class GoldenFileRegeneratorTests {
 
@@ -74,6 +74,17 @@ class GoldenFileRegeneratorTests {
 		var expected = List.of("header", ">> tail >>");
 		var actual = List.of("header", "line 1", "line 2", "line 3");
 		assertEquals(expected, merge(expected, actual));
+	}
+
+	@Test
+	@DisplayName("(d'') a fast-forward marker over an empty region is dropped (must not outlive the output)")
+	void fastForwardMarkerOverEmptyRegionIsDropped() {
+		var expected = List.of("caught: X", ">> STACKTRACE >>", "end");
+		var actual = List.of("caught: X", "end");
+		var merged = merge(expected, actual);
+		// Keeping the marker here would make merged longer than actual and fail the next run.
+		assertLinesMatch(merged, actual);
+		assertEquals(actual, merged);
 	}
 
 	@Test
@@ -132,6 +143,10 @@ class GoldenFileRegeneratorTests {
 			named("unlimited marker", List.of("head", ">> S T A C K >>", "dur [\\d]+ ms"),
 				List.of("head", "at x", "at y", "dur 3 ms")), //
 			named("terminal marker", List.of("head", ">> tail >>"), List.of("head", "l1", "l2")), //
+			named("empty ff region", List.of("head", ">> gap >>", "foot"), List.of("head", "foot")), //
+			named("empty ff region at end", List.of("head", ">> gap >>"), List.of("head")), //
+			named("adjacent markers", List.of("head", ">> a >>", ">> b >>", "foot"),
+				List.of("head", "x", "y", "foot")), //
 			named("appended tail", List.of("a", "b"), List.of("a", "b", "c", "d")), //
 			named("removed tail", List.of("a", "b", "c", "d"), List.of("a", "b")), //
 			named("inserted middle", List.of("a", "c"), List.of("a", "b", "c")), //

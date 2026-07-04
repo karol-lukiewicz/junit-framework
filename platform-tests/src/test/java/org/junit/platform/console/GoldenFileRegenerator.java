@@ -46,7 +46,7 @@ import java.util.regex.PatternSyntaxException;
  * <p>The API is intentionally free of console-specific types so the mechanism can be
  * reused for other line-based golden-file populations.
  *
- * @since 6.1
+ * @since 6.2
  */
 final class GoldenFileRegenerator {
 
@@ -108,13 +108,22 @@ final class GoldenFileRegenerator {
 					// Not enough actual lines left for the limit: fall through to literal.
 				}
 				else {
-					// Unlimited, non-terminal: keep the marker, then skip actual lines until
-					// the next expected line matches (or actual is exhausted).
-					merged.add(expectedLine);
+					// Unlimited, non-terminal: the marker stands in for the actual lines up to
+					// the next expected line. If that next expected line already matches the
+					// current actual line, the marker would cover zero lines — keeping it would
+					// make the merged file longer than the actual output, which the next
+					// assertLinesMatch rejects outright (it fails when expected has more lines
+					// than actual, before any fast-forward walk). So keep the marker only when
+					// it actually skips at least one line; otherwise drop it.
 					String next = expected.peek();
-					while (!actual.isEmpty() && !matches(next, actual.peek())) {
+					if (matches(next, actual.peek())) {
+						continue;
+					}
+					merged.add(expectedLine);
+					do {
 						actual.pop();
 					}
+					while (!actual.isEmpty() && !matches(next, actual.peek()));
 					continue;
 				}
 			}

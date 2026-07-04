@@ -330,15 +330,15 @@ cofa całość.
 
 #### Automated
 
-- [x] 1.1 Testy helpera przechodzą (`*GoldenFileRegenerator*`)
-- [x] 1.2 Pełne ConsoleDetailsTests zielone bez property
-- [x] 1.3 Rundtrip zero-diff z property regeneracji
-- [x] 1.4 Cały moduł platform-tests zielony
+- [x] 1.1 Testy helpera przechodzą (`*GoldenFileRegenerator*`) — 33af08d01
+- [x] 1.2 Pełne ConsoleDetailsTests zielone bez property — 33af08d01
+- [x] 1.3 Rundtrip zero-diff z property regeneracji — 33af08d01
+- [x] 1.4 Cały moduł platform-tests zielony — 33af08d01
 
 #### Manual
 
-- [x] 1.5 Demo celowej zmiany: diff ograniczony, markery zachowane, revert wykonany
-- [x] 1.6 Regeneracja działa z CLI
+- [x] 1.5 Demo celowej zmiany: diff ograniczony, markery zachowane, revert wykonany — 33af08d01
+- [x] 1.6 Regeneracja działa z CLI — 33af08d01
 
 ### Phase 2: Dokumentacja workflow
 
