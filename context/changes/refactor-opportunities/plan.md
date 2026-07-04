@@ -54,9 +54,10 @@ Weryfikacja końcowa: rundtrip „regeneruj bez zmiany kodu produkcyjnego → ze
 - Testy abortowane (`TestAbortedException`) nie failują builda — tryb regeneracji może abortować każdy
   zregenerowany test i cały bieg pozostaje zielony, co daje wygodną regenerację bulk (wzorzec już użyty
   w istniejącym `writeResultOut`, `ConsoleDetailsTests.java:211-212`).
-- System property musi dotrzeć do JVM testów — do zweryfikowania/dodania forwarding w
-  `platform-tests/platform-tests.gradle.kts` (warunkowy `systemProperty`, co przy okazji czyni property
-  inputem taska → cache miss → testy realnie się wykonają).
+- System property musi dotrzeć do JVM testów — zweryfikowane (plan review 2026-07-04): żaden forwarding
+  `-D` nie istnieje w konwencjach. Idiom repo dla przełączników testowych to typowany build parameter
+  (`buildParameters.testing.dryRun` → `systemProperty`, `junitbuild.testing-conventions.gradle.kts:133`);
+  parametr czyni property inputem taska → cache miss → testy realnie się wykonają.
 - Upstream: PR wymaga wcześniejszego issue zaakceptowanego przez core team (`CONTRIBUTING.md:6-10`),
   commitów z `Issue: #NNN` (`:29-34`) i linii CLA w opisie PR (`:45-49`).
 
@@ -78,8 +79,10 @@ Weryfikacja końcowa: rundtrip „regeneruj bez zmiany kodu produkcyjnego → ze
 
 Trzy fazy: (1) mechanizm match-preserving regeneracji z własnymi testami jednostkowymi, (2) dokumentacja
 workflow przy fixturach, (3) proces upstream (issue z dowodem, potem PR). Kod i dokumentacja deliverables
-po angielsku (cel: upstream). Fazy 1–2 to osobne, niezależnie odwracalne commity na forku; faza 3 przekuwa
-je w kontrybucję.
+po angielsku (cel: upstream). Fazy 1–2 to osobne, niezależnie odwracalne commity na forku — na **dedykowanej
+czystej gałęzi odciętej od upstream main**, bez żadnych artefaktów `context/` (te zostają na bieżącej gałęzi
+roboczej `kl/10x-architect`); inaczej PR zaciągnąłby wewnętrzne dokumenty planistyczne do review junit-team.
+Faza 3 przekuwa je w kontrybucję.
 
 ## Critical Implementation Details
 
@@ -87,19 +90,28 @@ je w kontrybucję.
 logiką co `assertLinesMatch`: equals → zachowaj linię oczekiwaną; regex-match → zachowaj linię oczekiwaną
 (to ratuje `[\d]+ ms`); marker fast-forward → zachowaj marker i przeskocz faktyczne linie aż do ponownego
 zsynchronizowania (linia oczekiwana po markerze pasuje do bieżącej faktycznej); brak dopasowania → weź linię
-faktyczną i próbuj ponownie zsynchronizować. Wymagana własność: **idempotencja** (druga regeneracja na tym
-samym wyjściu = zero zmian). Dla regionów niedających się zsynchronizować dopuszczalny fallback: literalne
-linie faktyczne (reviewer poprawia markery na diffie) — byle deterministycznie i idempotentnie.
+faktyczną i próbuj ponownie zsynchronizować. Wymagane własności: **poprawność** —
+`assertLinesMatch(merged, actual)` przechodzi (bez tego regeneracja może zapisać fixturę failującą następny
+bieg, czego nie wykryje ani rundtrip zero-diff, ani idempotencja) — oraz **idempotencja** (druga regeneracja
+na tym samym wyjściu = zero zmian). Dla regionów niedających się zsynchronizować dopuszczalny fallback:
+literalne linie faktyczne (reviewer poprawia markery na diffie) — byle deterministycznie i idempotentnie.
+
+Semantyka referencyjna to **implementacja** `AssertLinesMatch` (junit-jupiter-api), nie sam javadoc —
+istotne kanty: equals/regex próbowane **przed** detekcją markera fast-forward; nieograniczony fast-forward
+może pominąć zero linii i **nie konsumuje** linii resynchronizacji; marker z limitem liczbowym pomija
+dokładnie N linii bez weryfikacji lądowania; expected dłuższe niż actual = natychmiastowy fail.
 
 **Zapis do źródeł, nie na classpath.** Cel zapisu to `src/test/resources/<dirName>/<outName>` względem working
 directory testu (katalog projektu platform-tests — dowód: `ConsoleDetailsTests.java:107`). Zapis w UTF-8
 z `\n` (repo wymusza LF przez `.gitattributes`). Po nadpisaniu test abortuje z komunikatem wskazującym plik —
 nigdy nie przechodzi „na zielono" na świeżo zapisanym pliku w tym samym biegu.
 
-**Propagacja property przez Gradle.** Zweryfikować, czy `-D` z CLI dociera do JVM testów platform-tests;
-jeśli nie (domyślnie w Gradle nie dociera), dodać w `platform-tests.gradle.kts` warunkowy forwarding
-(wzorzec: `System.getProperty(key)?.let { systemProperty(key, it) }` dla obu properties — istniejącej
-`writeResultOut` i nowej). Bez tego cały workflow działa tylko z IDE.
+**Propagacja property przez Gradle.** Zweryfikowane: `-D` z CLI nie dociera do JVM testów — żaden forwarding
+nie istnieje, bez zmiany w buildzie workflow działa tylko z IDE. Rozwiązanie w idiomie repo: typowany build
+parameter wzorem `testing.dryRun` (deklaracja: `gradle/plugins/build-parameters/build.gradle.kts:74-77`,
+konsumpcja: `systemProperty(...)` w `junitbuild.testing-conventions.gradle.kts:133`) mapowany w
+`platform-tests.gradle.kts` na system property regeneracji. Uwaga configuration cache: nie czytać
+`System.getProperty` w fazie konfiguracji.
 
 ## Phase 1: Tryb match-preserving regeneracji
 
@@ -121,7 +133,8 @@ konsoli.
 **Contract**: package-private klasa o API wolnym od typów konsolowych (kształt reużywalny):
 `List<String> merge(List<String> expectedLines, List<String> actualLines)` + pomocnicze `boolean matches(...)`
 odwzorowujące semantykę `assertLinesMatch` (equals / regex / fast-forward `>> … >>` z limitem i bez).
-Gwarancje: deterministyczność i idempotencja (patrz Critical Implementation Details).
+Gwarancje: poprawność (wynik merge przechodzi `assertLinesMatch` wobec faktycznych linii), deterministyczność
+i idempotencja (patrz Critical Implementation Details).
 
 #### 2. Testy jednostkowe helpera
 
@@ -132,7 +145,9 @@ Gwarancje: deterministyczność i idempotencja (patrz Critical Implementation De
 **Contract**: przypadki minimum: (a) pełna zgodność → wynik identyczny z expected; (b) linia-regex nadal
 pasująca → zachowana w formie regexowej; (c) zmieniona linia literalna → zastąpiona faktyczną; (d) marker
 fast-forward z pasującym ogonem → zachowany; (e) dodane/usunięte linie na końcu i w środku; (f) idempotencja
-(merge(merge(e,a),a) == merge(e,a)); (g) plik pusty / faktyczne wyjście puste.
+(merge(merge(e,a),a) == merge(e,a)); (g) plik pusty / faktyczne wyjście puste; (h) inwariant poprawności:
+dla **całej** macierzy przypadków `Assertions.assertLinesMatch(merge(e,a), a)` przechodzi (wywołane wprost
+w teście).
 
 #### 3. Tryb regeneracji w `Runner`
 
@@ -148,16 +163,18 @@ nietknięta.
 z property on żaden test nie kończy się „passed" po zapisie pliku w tym samym biegu (abort). Zapis wyłącznie
 gdy merged != istniejąca zawartość (rundtrip bez zmian = zero I/O, zero diffu).
 
-#### 4. Forwarding property w buildzie
+#### 4. Build parameter i forwarding w buildzie
 
-**File**: `platform-tests/platform-tests.gradle.kts`
+**File**: `gradle/plugins/build-parameters/build.gradle.kts` + `platform-tests/platform-tests.gradle.kts`
 
-**Intent**: Umożliwić workflow z CLI: `./gradlew :platform-tests:test --tests "*ConsoleDetailsTests*"
--D<property>=true`. Najpierw zweryfikować, czy forwarding nie istnieje (konwencje testowe w
-`gradle/plugins/common/.../junitbuild.testing-conventions.gradle.kts`); dodać tylko jeśli brak.
+**Intent**: Umożliwić workflow z CLI w idiomie repo: nowy typowany parametr boolean (np.
+`testing.regenerateConsoleGoldenFiles`, default false) wzorem `testing.dryRun`, mapowany w
+`platform-tests.gradle.kts` na system property regeneracji. Wywołanie:
+`./gradlew :platform-tests:test --tests "*ConsoleDetailsTests*" -Ptesting.<param>=true`.
 
-**Contract**: warunkowy `systemProperty` dla obu properties (stara + nowa); brak wpływu na build, gdy
-properties nieustawione.
+**Contract**: brak wpływu na build, gdy parametr nieustawiony; zero odczytów `System.getProperty` w fazie
+konfiguracji (configuration cache). Istniejąca `writeResultOut` bez forwardingu — pozostaje ścieżką IDE/legacy;
+tryb regeneracji pokrywa też brakujące pliki, więc z CLI wystarcza nowy parametr.
 
 ### Success Criteria:
 
@@ -193,10 +210,13 @@ Utrwalenie workflow tak, żeby kontrybutor bez kontekstu umiał zregenerować fi
 **File**: `platform-tests/src/test/resources/console/details/README.md` (nowy, po angielsku)
 
 **Intent**: Opis: czym są fixtury (matryca metoda × Details × Theme), mechanizm tolerancji
-(`assertLinesMatch`: regexy, fast-forward), obie properties (bootstrap-missing i regenerate) z dokładną
-komendą Gradle, flow regeneruj → review diff → commit, wskazówki review (na co uważać: zniszczone markery).
+(`assertLinesMatch`: regexy, fast-forward), tryb regeneracji z dokładną komendą Gradle (build parameter
+`-Ptesting.<param>=true`; legacy `writeResultOut` jako ścieżka IDE), flow regeneruj → review diff → commit,
+wskazówki review (na co uważać: zniszczone markery).
 
-**Contract**: samowystarczalny — bez odsyłania do kodu testu; jedna komenda copy-paste.
+**Contract**: samowystarczalny — bez odsyłania do kodu testu; jedna komenda copy-paste. Zawiera notę:
+regeneracja wymaga zwykłego lokalnego biegu (bez Develocity Test Distribution — na zdalnym executorze
+workingDir to sandbox i zapisy giną bez błędu; lokalnie distribution jest domyślnie wyłączone).
 
 #### 2. Javadoc klasy testowej
 
@@ -295,7 +315,8 @@ cofa całość.
 - Research: `context/changes/refactor-opportunities/research.md` (K5: linie 271–311, ranking #2: 339–354,
   rozstrzygnięte Open Questions)
 - Mechanizm obecny: `platform-tests/src/test/java/org/junit/platform/console/ConsoleDetailsTests.java:197-240`
-- Semantyka dopasowania: javadoc `org.junit.jupiter.api.Assertions.assertLinesMatch`
+- Semantyka dopasowania: implementacja `junit-jupiter-api/src/main/java/org/junit/jupiter/api/AssertLinesMatch.java`
+  (javadoc `Assertions.assertLinesMatch` jako wstęp)
 - Proces upstream: `CONTRIBUTING.md:6-49`
 - Kontekst json-reporters (reużywalny kształt helpera): `context/changes/json-reporters/research.md` (§6, Q4)
 

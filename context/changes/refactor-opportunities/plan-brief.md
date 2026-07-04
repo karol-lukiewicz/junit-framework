@@ -37,8 +37,9 @@ Bez flagi — zachowanie identyczne jak dziś. Zmiana zgłoszona upstream jako i
 
 ## Scope
 
-**In scope:** tryb regeneracji w `ConsoleDetailsTests` + helper merge z testami, forwarding property w
-`platform-tests.gradle.kts`, README przy fixturach + javadoc, draft i zgłoszenie issue upstream.
+**In scope:** tryb regeneracji w `ConsoleDetailsTests` + helper merge z testami, typowany build parameter
+(idiom `testing.dryRun`) + forwarding w `platform-tests.gradle.kts`, README przy fixturach + javadoc,
+draft i zgłoszenie issue upstream.
 
 **Out of scope:** K1, K2, bug-fix listenerów, snapshot-tests, task Gradle, zmiany formatów/XSD,
 generalizacja na inne populacje fixtur.
@@ -64,7 +65,8 @@ mismatch merge + nadpisanie w źródłach + abort testu (bieg nigdy nie „przec
 ## Open Risks & Assumptions
 
 - Working directory testów = katalog projektu platform-tests (dowód w kodzie `:107`) — warunek zapisu do źródeł.
-- Propagacja `-D` do JVM testów może wymagać drobnej zmiany w `platform-tests.gradle.kts` (do weryfikacji).
+- Propagacja do JVM testów zweryfikowana (plan review 2026-07-04): brak jakiegokolwiek forwardingu `-D`
+  w konwencjach — rozwiązane przez typowany build parameter wzorem `testing.dryRun`.
 - 9 lat bez narzędzia może znaczyć, że maintainerzy nie czują bólu — issue-first jest tanim testem tej tezy.
 
 ## Success Criteria (Summary)
