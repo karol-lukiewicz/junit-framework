@@ -71,3 +71,19 @@ Deep verification (sub-agent, all confirmed): test workingDir = Gradle default =
 - Fixed: F1, F2 (Fix B), F3, F4 (4)
 - Skipped/Accepted/Dismissed: none
 - Verdict after fixes: SOUND
+
+## Re-review (2026-07-04, second pass)
+
+Full re-read of the revised plan plus verification of the new citations added by the F2 fix — `testing.dryRun` declaration (`gradle/plugins/build-parameters/build.gradle.kts:~72-77`) and consumption (`junitbuild.testing-conventions.gradle.kts:133`) both confirmed against source. All five dimensions PASS; all first-round fixes read consistently in context. One finding:
+
+### R1 — Stale wording left over from the build-parameter switch
+
+- **Severity**: ℹ️ OBSERVATION
+- **Impact**: 🏃 LOW
+- **Dimension**: Plan Completeness
+- **Location**: "What We're NOT Doing" + Performance Considerations
+- **Detail**: (1) "teraz tylko property + docs" predated the build-parameter scope, and the excluded Gradle *task* shares the example name with the new *parameter*; (2) "inputem taska tylko gdy ustawiona" — in the dryRun idiom the property is always set (stable default false), so it's an unconditional task input; conclusion unaffected.
+- **Fix**: Two one-line rewordings clarifying scope wording and the always-input mechanics.
+- **Decision**: FIXED
+
+**Verdict after re-review: SOUND** — safe to hand to /10x-implement.

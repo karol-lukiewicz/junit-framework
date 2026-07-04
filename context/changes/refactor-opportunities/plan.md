@@ -70,7 +70,8 @@ Weryfikacja końcowa: rundtrip „regeneruj bez zmiany kodu produkcyjnego → ze
 - **Bug-fix dwóch nie-thread-safe listenerów** (`VerboseTreePrintingListener`, `UniqueIdTrackingListener`) —
   rekomendowany jako **osobna zmiana** z własnym issue upstream (precedens naprawy in-place: #1524 → PR #1529).
 - Migracja na bibliotekę snapshot-tests — przepisanie działającego setupu 132 fixtur, najgorsze szanse merge'a.
-- Task Gradle typu `regenerateConsoleGoldenFiles` — możliwy follow-up PR; teraz tylko property + docs.
+- Task Gradle typu `regenerateConsoleGoldenFiles` — możliwy follow-up PR; teraz tylko build parameter +
+  property + docs (parametr o podobnej nazwie z Fazy 1 to przełącznik, nie task).
 - Jakiekolwiek zmiany formatów wyjściowych, XSD (świadomy kontrakt zewnętrzny) i kodu produkcyjnego.
 - Generalizacja regeneracji na inne populacje fixtur (np. przyszłe raporty JSON) — helper ma mieć **kształt
   reużywalny** (API bez typów konsolowych), ale jedynym konsumentem w tej zmianie jest `ConsoleDetailsTests`.
@@ -302,8 +303,9 @@ Prerekwizyt CLA: zgoda pracodawcy na kontrybucję (do potwierdzenia przez użytk
 
 ## Performance Considerations
 
-Brak wpływu: tryb regeneracji nie działa w CI ani w normalnym buildzie; forwarding property czyni ją inputem
-taska testowego tylko gdy ustawiona.
+Brak wpływu: tryb regeneracji nie działa w CI ani w normalnym buildzie. W idiomie dryRun property jest
+inputem taska zawsze (stabilny default false = brak wpływu na cache; zmiana wartości parametru wymusza
+realny bieg testów — dokładnie to, czego regeneracja potrzebuje).
 
 ## Migration Notes
 
