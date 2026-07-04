@@ -104,6 +104,11 @@ tasks {
 			excludeTags("exclude")
 		}
 		jvmArgs("-Xmx1g")
+		// Forward the regeneration switch to the test JVM as a system property. Wiring it
+		// as a typed build parameter (like testing.dryRun) makes it a task input, so toggling
+		// it forces the tests to actually re-run instead of being served from the build cache.
+		systemProperty("org.junit.platform.console.ConsoleDetailsTests.regenerateResults",
+			buildParameters.testing.regenerateConsoleGoldenFiles)
 		develocity {
 			testDistribution {
 				// Retry in a new JVM on Windows to improve chances of successful retries when

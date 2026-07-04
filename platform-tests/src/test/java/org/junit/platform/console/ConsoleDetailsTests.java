@@ -21,6 +21,7 @@ import static org.junit.platform.commons.support.ReflectionSupport.findMethods;
 import static org.junit.platform.commons.util.ReflectionUtils.getFullyQualifiedMethodName;
 
 import java.io.File;
+import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
@@ -196,14 +197,36 @@ class ConsoleDetailsTests {
 
 	private record Runner(String dirName, String outName, String... args) implements Executable {
 
+		/**
+		 * When set to {@code true}, mismatching (or missing) golden files are regenerated
+		 * in place via a match-preserving merge (see {@link GoldenFileRegenerator}) and the
+		 * test is aborted. See {@code src/test/resources/console/details/README.md}.
+		 */
+		private static final String REGENERATE_RESULTS = "org.junit.platform.console.ConsoleDetailsTests.regenerateResults";
+
+		/**
+		 * Legacy switch: writes the captured output of a <em>missing</em> golden file to a
+		 * temp directory (IDE convenience). Superseded by {@link #REGENERATE_RESULTS}.
+		 */
+		private static final String WRITE_RESULT_OUT = "org.junit.platform.console.ConsoleDetailsTests.writeResultOut";
+
 		@Override
 		public void execute() throws Throwable {
 			var wrapper = new ConsoleLauncherWrapper();
 			var result = wrapper.execute(Optional.empty(), args);
+			var actualLines = List.of(result.out.split("\\R"));
 
+			var regenerate = Boolean.getBoolean(REGENERATE_RESULTS);
 			var optionalUri = toUri(dirName, outName);
 			if (optionalUri.isEmpty()) {
-				if (Boolean.getBoolean("org.junit.platform.console.ConsoleDetailsTests.writeResultOut")) {
+				if (regenerate) {
+					// Bootstrap a brand-new fixture straight into the module sources.
+					var written = writeGoldenFile(actualLines);
+					throw new TestAbortedException(
+						"resource `%s/%s` not found; wrote regenerated golden file to: %s".formatted(dirName, outName,
+							written));
+				}
+				if (Boolean.getBoolean(WRITE_RESULT_OUT)) {
 					// do not use Files.createTempDirectory(prefix) as we want one folder for one container
 					var temp = Path.of(System.getProperty("java.io.tmpdir"), dirName.replace('/', '-'));
 					Files.createDirectories(temp);
@@ -219,9 +242,31 @@ class ConsoleDetailsTests {
 			assumeTrue(Files.isReadable(path), "can not read: " + path);
 
 			var expectedLines = Files.readAllLines(path, UTF_8);
-			var actualLines = List.of(result.out.split("\\R"));
+
+			if (regenerate) {
+				var merged = GoldenFileRegenerator.merge(expectedLines, actualLines);
+				// Write (and abort) only when the merge actually changes something, so an
+				// unchanged run leaves the working tree pristine (zero I/O, zero diff).
+				if (!merged.equals(expectedLines)) {
+					var written = writeGoldenFile(merged);
+					throw new TestAbortedException(
+						"regenerated golden file `%s/%s` at: %s".formatted(dirName, outName, written));
+				}
+			}
 
 			assertLinesMatch(expectedLines, actualLines);
+		}
+
+		/**
+		 * Writes {@code lines} to the module sources (the test working directory is the
+		 * {@code platform-tests} project directory, see the {@code new File("src/test/...")}
+		 * source hint above), using UTF-8 and LF line endings as enforced by
+		 * {@code .gitattributes}.
+		 */
+		private Path writeGoldenFile(List<String> lines) throws IOException {
+			var target = Path.of("src/test/resources", dirName, outName);
+			Files.createDirectories(target.getParent());
+			return Files.writeString(target, String.join("\n", lines) + "\n", UTF_8);
 		}
 	}
 

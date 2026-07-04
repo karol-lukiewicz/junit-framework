@@ -75,6 +75,10 @@ buildParameters {
 			description = "Enables dry run mode for tests"
 			defaultValue = false
 		}
+		bool("regenerateConsoleGoldenFiles") {
+			description = "Regenerate ConsoleDetailsTests golden files in place (match-preserving); see platform-tests/src/test/resources/console/details/README.md"
+			defaultValue = false
+		}
 		bool("enableJaCoCo") {
 			description = "Enables JaCoCo test coverage reporting"
 			defaultValue = true
