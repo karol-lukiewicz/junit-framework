@@ -1,0 +1,2 @@
+Dodatkowa wskazówka dla projektu JUnit:
+Zwróć szczególną uwagę na moduły i pliki odpowiedzialne za uruchamianie testów i raportowanie (np. pakiety launcher, engine, listener), ponieważ pod te komponenty będą projektowane przyszłe optymalizacje dla agentów AI. Pamiętaj, że statyczna analiza importów w Javie może nie wykryć dynamicznego ładowania silników (np. przez ServiceLoader) – oznacz to jako potencjalne runtime coupling/unknown.
